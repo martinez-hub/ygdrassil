@@ -1,0 +1,123 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Yggdrasil</title>
+<meta name="claude:search" content="A small neural network drawn as a glowing green world tree while it trains live in the browser on the two-moons dataset. Hover neurons and connections to inspect them, switch between activation, gradient and update views, zoom in, move the observed input, then cut the tree down and grow it back exactly from its saved weights. Neural network visualizer, machine learning explainer, in the spirit of TensorFlow Playground.">
+<meta name="color-scheme" content="dark">
+<link rel="stylesheet" href="css/style.css">
+</head>
+<body>
+<main id="stage" aria-label="The network, drawn as a tree">
+  <canvas id="tree" aria-hidden="true"></canvas>
+  <canvas id="labels" aria-hidden="true"></canvas>
+
+  <header>
+    <h1>Yggdrasil</h1>
+    <p id="shape">6 hidden layers, 88 neurons, 1,040 connections</p>
+    <p id="observing">Observing x<sub>1</sub>, x<sub>2</sub></p>
+  </header>
+
+  <div id="views">
+    <div class="tabs" role="group" aria-label="What the light shows">
+      <button type="button" data-mode="activation" aria-pressed="true" title="Signal through each connection for the observed input: weight times activation">Activation</button>
+      <button type="button" data-mode="gradient" aria-pressed="false" title="How strongly the loss pulls on each weight">Gradient</button>
+      <button type="button" data-mode="update" aria-pressed="false" title="How far each weight moved in the last update">Update</button>
+    </div>
+    <div id="zoom" role="group" aria-label="Zoom">
+      <output id="percent">100%</output>
+      <button type="button" id="zoom-in" aria-label="Zoom in">+</button>
+      <button type="button" id="zoom-out" aria-label="Zoom out">−</button>
+      <button type="button" id="zoom-fit">Fit</button>
+    </div>
+  </div>
+
+  <button type="button" class="edge" id="open-controls" aria-expanded="false" aria-controls="controls" aria-label="Controls">›</button>
+  <section id="controls" aria-label="Controls" hidden>
+    <h2>Training</h2>
+    <label>Updates per second
+      <select id="speed"><option>2</option><option selected>10</option><option>30</option><option>60</option></select></label>
+    <label>Learning rate
+      <select id="rate"><option>0.001</option><option selected>0.003</option><option>0.01</option><option>0.03</option></select></label>
+    <h2>Seed</h2>
+    <label>Noise in the data
+      <select id="noise"><option>0.03</option><option selected>0.08</option><option>0.15</option><option>0.25</option></select></label>
+    <label>Seed number <input id="seed" type="number" min="1" max="999999" step="1" value="1" inputmode="numeric"></label>
+    <button type="button" id="plant">Plant this seed</button>
+    <h2>checkpoints/</h2>
+    <p id="saved">Empty.</p>
+    <button type="button" id="save">Save the weights</button>
+    <button type="button" id="copy">Copy as JSON</button>
+    <label class="file">Load a JSON file <input id="load" type="file" accept=".json,application/json"></label>
+    <button type="button" id="remove">rm -rf checkpoints/</button>
+  </section>
+
+  <div id="felled" role="status" hidden>
+    <p></p>
+    <div>
+      <button type="button" id="regrow" class="main">Regrow from the weights</button>
+      <button type="button" id="remove-felled">rm -rf checkpoints/</button>
+      <button type="button" id="replant" class="main">Plant a new seed</button>
+    </div>
+  </div>
+  <p id="note" role="status"></p>
+
+  <footer>
+    <dl>
+      <div><dt>Update</dt><dd id="step">0</dd><dd id="pace">10 per second</dd></div>
+      <div><dt>Loss</dt><dd id="loss">–</dd><dd id="validation"></dd></div>
+      <div><dt>Gradient norm</dt><dd id="norm">–</dd><dd id="trend"></dd></div>
+      <div><dt>Learning rate</dt><dd id="rate-now">0.003</dd><dd>Adam</dd></div>
+    </dl>
+    <div id="run">
+      <button type="button" id="pause">Pause</button>
+      <button type="button" id="once">Step</button>
+      <button type="button" id="fell">Fell the tree</button>
+    </div>
+  </footer>
+  <div id="tip" hidden></div>
+</main>
+
+<button type="button" class="edge" id="open-side" aria-expanded="true" aria-controls="side" aria-label="Details">›</button>
+<aside id="side" aria-label="Details">
+  <section>
+    <h2>Decision field</h2>
+    <div class="row">
+      <div class="tabs" role="group" aria-label="Field">
+        <button type="button" data-field="decision" aria-pressed="true">Decision</button>
+        <button type="button" data-field="neuron" aria-pressed="false">Neuron</button>
+      </div>
+      <button type="button" id="expand" aria-pressed="false">Expand</button>
+    </div>
+    <canvas id="field" tabindex="0" role="application" aria-label="Input space. Click, or use the arrow keys, to choose the input that the tree observes."></canvas>
+    <div class="scale"><span id="low">P(B) = 0</span><i></i><span id="high">P(B) = 1</span></div>
+    <dl class="list">
+      <div><dt>Misclassified</dt><dd id="errors">–</dd></div>
+      <div title="Mean slope of the log-odds along the boundary: higher means a more abrupt change of mind"><dt>Boundary sharpness</dt><dd id="sharp">–</dd></div>
+    </dl>
+    <p>Circles train, squares validate, rings mark errors. Click to set an input.</p>
+  </section>
+  <section>
+    <div class="row">
+      <h2 id="name">Hidden 1, neuron 1</h2>
+      <div><button type="button" id="previous" aria-label="Previous neuron">‹</button><button type="button" id="next" aria-label="Next neuron">›</button></div>
+    </div>
+    <p id="value"><strong>–</strong> <span></span></p>
+    <p id="formula"></p>
+    <svg id="spark" height="44" aria-hidden="true"></svg>
+    <dl class="list" id="facts"></dl>
+    <p id="meaning"></p>
+  </section>
+  <section>
+    <h2>Cross-entropy</h2>
+    <p>Log scale</p>
+    <svg id="chart" height="150" role="img" aria-label="Training and validation loss by update"></svg>
+  </section>
+</aside>
+<script src="js/net.js"></script>
+<script src="js/tree.js"></script>
+<script src="js/render.js"></script>
+<script src="js/app.js"></script>
+</body>
+</html>
