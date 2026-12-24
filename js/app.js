@@ -5,6 +5,7 @@
   const { Network, moons, SIZES, CLASSES } = Net;
   const LAST = SIZES.length - 1, HIDDEN = LAST - 1;
   const EXTENT = { x: 1.78, y: 1.78 };               // half-size of the decision field
+  const SCALE = Tree.FIELD / EXTENT.x;               // input space to ground
   const GRID = 64, HISTORY = 240, KEY = 'yggdrasil.checkpoint';
   const LIME = [198, 224, 28], TEAL = [47, 191, 155], DARK = [9, 13, 9];
   const still = matchMedia('(prefers-reduced-motion: reduce)');
@@ -28,9 +29,10 @@
   const prior = SIZES.map(n => new Float64Array(n)); // activations for this input before the last update
   const field = { margin: new Float32Array(GRID * GRID), cells: new Float32Array(NEURONS * GRID * GRID), stale: true, at: 0 };
 
-  const tree = Tree.build(SIZES, 11);
+  const tree = Tree.build(SIZES, 11, Array.from(moons(1).y));   // which class a point has never changes
+  const camera = new Camera();
   let renderer = null;
-  try { renderer = new Renderer($('tree'), tree, Tree.wood(tree, 5)); } catch (e) {
+  try { renderer = new Renderer($('tree'), tree, Tree.wood(5), GRID); } catch (e) {
     console.error(e);
     note('This browser cannot draw the tree: it needs WebGL 2. The network still trains.', 1e9);
   }
@@ -59,6 +61,26 @@
     observe(); remember();
     field.stale = true; dirty = true;
   }
+  // Input space lies flat on the ground: x1 to the right, x2 away from the front.
+  const onGround = (x, y) => [x * SCALE, -y * SCALE];
+  function heightAt(x, z) {                          // the landscape as drawn, for things that stand on it
+    const f = renderer ? renderer.field : field.margin, at = v => clamp((v / Tree.FIELD + 1) / 2 * GRID - 0.5, 0, GRID - 1.001);
+    const q = at(x), r = at(z), i = Math.floor(q), j = Math.floor(r), u = q - i, v = r - j, c = j * GRID + i;
+    const m = (f[c] * (1 - u) + f[c + 1] * u) * (1 - v) + (f[c + GRID] * (1 - u) + f[c + GRID + 1] * u) * v;
+    return Tree.GROUND + 34 * Math.tanh(m * 0.22);
+  }
+  function scatter() {
+    if (!renderer) return;
+    const xz = new Float32Array(data.count * 2);
+    for (let p = 0; p < data.count; p++) xz.set(onGround(data.x[p * 2], data.x[p * 2 + 1]), p * 2);
+    renderer.setEmbers(xz);
+  }
+  let fed = '';
+  function feed() {                                  // threads from the observed point to the inputs
+    if (!renderer) return;
+    const [x, z] = onGround(input.x, input.y), y = heightAt(x, z) + 6, key = [x, y, z].map(v => v.toFixed(1)).join();
+    if (key !== fed) { fed = key; renderer.setFeed(Tree.feed(tree, [x, y, z])); }
+  }
   function adopt(next) {                             // makes a network the live one
     net = next;
     before = new Network(net.seed);
@@ -69,7 +91,7 @@
     field.stale = true; dirty = true;
   }
   function plant(seed, noise) {
-    data = moons(seed + 6, noise);
+    data = moons(seed + 6, noise); scatter();
     losses = []; history = []; lastNorm = normBefore = 0;
     adopt(new Network(seed));
     losses.push([0, scores.loss, scores.validation]);
@@ -95,7 +117,7 @@
   function restore(json) {
     const c = JSON.parse(json), next = Network.restore(c);
     if (!c.data || !Number.isFinite(c.data.seed) || !Number.isFinite(c.data.noise)) throw new Error('This checkpoint does not say what it was trained on.');
-    data = moons(c.data.seed, c.data.noise);
+    data = moons(c.data.seed, c.data.noise); scatter();
     losses = Array.isArray(c.losses) ? c.losses.filter(r => Array.isArray(r) && r.length === 3 && r.every(Number.isFinite)) : [];
     [lastNorm, normBefore] = Array.isArray(c.norms) && c.norms.every(Number.isFinite) ? c.norms : [0, 0];
     history = [];
@@ -165,7 +187,7 @@
   }
 
   function focusOf(slot) {
-    if (!hover) return 1;
+    if (!hover || hover.leaf !== undefined) return 1;
     if (hover.edge !== undefined) return slot === hover.edge ? 3.2 : 0.16;
     const { l, i } = hover, e = tree.edges[slot];
     if (e) return (e.l === l && e.i === i) || (e.l === l - 1 && e.j === i) ? 1.7 : 0.05;
@@ -174,24 +196,24 @@
     return l === 0 && tree.roots[slot - tree.edges.length - tree.limbs.length].i === i ? 1.4 : 0.06;
   }
 
-  // ---- view: pan and zoom --------------------------------------------------
-  const view = { k: 1, x: 0, y: 0, fit: 1, w: 1, h: 1 };
-  function fitView() {
-    const phone = view.w < 620, top = phone ? 92 : 0, bottom = phone ? 226 : 40;
-    view.fit = Math.min(view.w / (phone ? 900 : 1130), (view.h - top - bottom) / 905);
-    view.k = view.fit; view.x = view.w / 2 + (phone ? -5 : 20) * view.k; view.y = top + (view.h - top - bottom) / 2 + 28 * view.k;
-    zoomed();
-  }
+  // ---- the camera ----------------------------------------------------------
+  const view = { w: 1, h: 1 };
+  let turning = !still.matches;                      // it circles slowly until someone takes hold of it
+  const phone = () => view.w < 620;
+  const narrow = matchMedia('(max-width: 860px)');
+  function turn(on) { turning = on; $('turn').setAttribute('aria-pressed', on); dirty = true; }
+  function resize() { camera.resize(view.w, view.h, narrow.matches ? { top: 96, bottom: phone() ? 236 : 256 } : { top: 12, bottom: 62 }); zoomed(); }
   function zoomed() {
-    text('percent', Math.round(100 * view.k / view.fit) + '%');
-    $('tree').classList.toggle('zoomed', view.k > view.fit * 1.05);
+    text('percent', Math.round(100 * camera.zoom) + '%');
+    $('tree').classList.toggle('zoomed', camera.zoom > 1.05);
     dirty = true;
   }
-  function zoomAt(factor, cx = view.w / 2, cy = view.h / 2) {
-    const k = clamp(view.k * factor, view.fit * 0.6, view.fit * 12), f = k / view.k;
-    view.x = cx - (cx - view.x) * f; view.y = cy - (cy - view.y) * f; view.k = k;
-    zoomed();
-  }
+  function flyTo(at, zoom) { turn(false); const { yaw, pitch } = camera.goal; camera.look(yaw, pitch, camera.fit / Math.max(zoom, camera.zoom), at); zoomed(); }
+  const PLACES = {
+    fit: () => camera.home(),
+    above: () => camera.look(0, 1.28, camera.fit * 0.98, [0, 120, 0]),
+    inside: () => camera.look(-0.5, -1.02, 430, [0, 470, 0]),
+  };
 
   // ---- drawing -------------------------------------------------------------
   const motion = { growFrom: 0, fellFrom: 0, grow: 0, fell: 0 };
@@ -205,32 +227,34 @@
     const g = labels;
     g.setTransform(dpr, 0, 0, dpr, 0, 0); g.clearRect(0, 0, view.w, view.h);
     if (state !== 'alive') return;
-    const X = x => x * view.k + view.x, Y = y => y * view.k + view.y;
     const say = (s, x, y, colour, align, size = 13) => {
       g.font = `${size}px "Alegreya Sans", Optima, sans-serif`; g.textAlign = align;
       g.lineWidth = 3; g.strokeStyle = 'rgba(4,7,4,.75)'; g.strokeText(s, x, y); g.fillStyle = colour; g.fillText(s, x, y);
     };
     g.lineJoin = 'round'; g.globalAlpha = clamp(motion.grow * 1.6 - 0.6, 0, 1);
     // Keep clear of the title and of the figures along the bottom.
-    const taken = (x, y) => (x < 330 && y < 128) || y > view.h - 98 || (x > view.w - 290 && y < 104);
-    if (view.w >= 620) for (const n of tree.labels) {
-      const x = Math.max(X(n.x), 78), y = Y(n.y) + 4;
-      if (!taken(x - 40, y)) say(n.text, x, y, '#b6bfab', 'right');
+    const taken = (x, y) => (x < 330 && y < 128) || y > view.h - 98 || (x > view.w - 350 && y < 104);
+    const inside = camera.now.dist < 700 && camera.now.pitch < -0.4, above = camera.now.pitch > 1;
+    if (!phone() && !inside && !above) for (const n of tree.labels) { // beside the trunk, whichever way it is turned
+      const s = camera.project(n.at.map((v, k) => v - camera.right[k] * (n.r + 34)));
+      if (s.depth > 60 && s.x > 74 && !taken(s.x - 40, s.y)) say(n.text, s.x, s.y + 4, '#b6bfab', 'right');
     }
     const out = net.a[LAST];
-    CLASSES.forEach((name, c) => {
-      const x = X(c ? -350 : 330), align = 'center';
-      let y = Y(c ? -392 : -402);
-      if (view.w >= 620 && taken(x - 30, y - 12)) y = c ? 142 : 124; // below the title or the buttons
-      say(`Class ${name}`, x, y, c ? '#dcf04a' : '#7fe0c6', align, 16);
-      say(out[c].toFixed(3), x, y + 17, '#b6bfab', align);
+    if (!inside) CLASSES.forEach((name, c) => {
+      const s = camera.project(tree.crowns[c]);
+      if (s.depth < 60 || s.x < 20 || s.x > view.w - 20 || s.y < 0 || s.y > view.h) return;
+      let y = s.y;
+      if (!phone() && (taken(s.x - 30, y - 12) || taken(s.x + 34, y - 12)) && y < 130) y = s.x < 330 ? 142 : 124; // below the title or the buttons
+      say(`Class ${name}`, s.x, y, c ? '#dcf04a' : '#7fe0c6', 'center', 16);
+      say(out[c].toFixed(3), s.x, y + 17, '#b6bfab', 'center');
     });
-    const zoom = view.k / view.fit;
-    if (zoom > 2.1) {
-      g.globalAlpha = clamp((zoom - 2.1) / 0.5, 0, 1);
+    if (camera.zoom > 2.1 || inside) {
+      const reach = camera.now.dist + 190;           // only the near side: the far one would be clutter
       tree.nodes.forEach((row, l) => row.forEach((n, i) => {
-        const x = X(n.x), y = Y(n.y);
-        if (x > -40 && y > -20 && x < view.w + 40 && !taken(x, y)) say(`${i + 1}  ${signed(net.a[l][i], 2)}`, x, y - 11, '#eceedd', 'center');
+        const s = camera.project(n);
+        if (s.depth < 60 || s.depth > reach || s.x < -40 || s.x > view.w + 40 || s.y < -20 || taken(s.x, s.y)) return;
+        g.globalAlpha = clamp((reach - s.depth) / 150, 0, 1);
+        say(`${i + 1}  ${signed(net.a[l][i], 2)}`, s.x, s.y - 12, '#eceedd', 'center');
       }));
     }
     g.globalAlpha = 1;
@@ -246,10 +270,12 @@
       while (due >= 1 && performance.now() - start < 14) { due--; train(); }
     }
     const quick = still.matches;
-    motion.grow = motion.growFrom ? quick ? 1.1 : Math.min(1.1, (now - motion.growFrom) / 2600) : 0;
-    motion.fell = motion.fellFrom ? quick ? 1 : Math.min(1, (now - motion.fellFrom) / 2400) : 0;
+    motion.grow = motion.growFrom ? quick ? 1.2 : Math.min(1.2, (now - motion.growFrom) / 2600) : 0;
+    motion.fell = motion.fellFrom ? quick ? 1 : Math.min(1, (now - motion.fellFrom) / 3800) : 0;
     // With motion reduced, draw only when something has changed.
     let moving = !quick;
+    if (turning && !hover) { camera.goal.yaw += Math.min(gap, 60) * 0.00009; moving = true; }
+    if (camera.ease(quick ? 1 : 1 - Math.exp(-Math.min(gap, 60) / 95))) moving = true;
     if (dirty) { measureAll(); refresh(); }
     for (let s = 0; s < tree.slots; s++) {
       const want = focusOf(s), step = quick ? 1 : 0.2;
@@ -260,15 +286,24 @@
       }
     }
     if (renderer && (moving || dirty) && view.w > 1) {
-      const r = renderer;
-      tree.nodes.flat().forEach((_, n) => {
+      const r = renderer, leaf = hover && hover.leaf;
+      for (let n = 0; n < NEURONS; n++) {
         const l = offsets.findLastIndex(o => o <= n), i = n - offsets[l];
-        const near = !hover || hover.edge !== undefined ? 1 : hover.l === l && hover.i === i ? 1.6 : Math.abs(hover.l - l) === 1 ? 1 : 0.35;
-        if (state === 'alive') r.nodeData[n * 4 + 2] = Math.min(1, Math.abs(net.a[l][i]) ** 0.7);
-        r.nodeData[n * 4 + 3] = near;
-      });
+        const near = !hover || hover.l === undefined ? 1 : hover.l === l && hover.i === i ? 1.6 : Math.abs(hover.l - l) === 1 ? 1 : 0.35;
+        if (state === 'alive') r.nodeState[n * 2] = Math.min(1, Math.abs(net.a[l][i]) ** 0.7);
+        r.nodeState[n * 2 + 1] = near;
+      }
+      if (state === 'alive') for (let p = 0; p < data.count; p++) {
+        const c = data.y[p], sure = c ? scores.p[p] : 1 - scores.p[p], o = p * 4, was = Math.abs(r.pointState[o]);
+        r.pointState[o] = (c ? 1 : -1) * Math.max(0.002, was + (sure - was) * (quick ? 1 : 0.12));
+        r.pointState[o + 1] = scores.wrong[p]; r.pointState[o + 2] = data.train[p];
+      }
+      for (let p = 0; p < data.count; p++) r.pointState[p * 4 + 3] = p === leaf ? 2.4 : hover && leaf === undefined ? 0.45 : 1;
+      const land = quick ? 1 : 0.09;                 // the ground heaves slowly into its new shape
+      for (let c = 0; c < field.margin.length; c++) r.field[c] += (field.margin[c] - r.field[c]) * land;
+      feed();
       r.resize(view.w, view.h);
-      r.draw(view, { time: quick ? 1.2 : now / 1000 % 3600, grow: motion.grow, fell: motion.fell });
+      r.draw(camera, { time: quick ? 1.2 : now / 1000 % 3600, grow: motion.grow, fell: motion.fell });
       // Trade sharpness for speed on slow machines.
       slow = gap > 42 && gap < 1000 ? slow + 1 : Math.max(0, slow - 0.5);
       if (slow > 40 && r.quality > 0.5 && !self.yggdrasil.sharp) { r.quality -= 0.25; slow = 0; }
@@ -276,6 +311,7 @@
     if (moving || dirty) drawLabels();
     if (field.stale && now - field.at > 280) { solveField(); field.at = now; drawField(); if (hover) tip(); }
     dirty = false;
+    if (pending) { pending = false; point(find(pointer.x, pointer.y)); }
   }
   let due = 0;
   function measureAll() { if (state === 'alive') measure(); }
@@ -416,28 +452,27 @@
 
   // ---- pointing at things ------------------------------------------------------
   const pointer = { x: 0, y: 0 };
-  function find(px, py) {
+  let pending = false;                               // look under the pointer once per frame at most
+  function find(px, py, finger = 1) {                // fingers are less exact than mice
     if (state !== 'alive' || motion.grow < 1) return null;
-    const x = (px - view.x) / view.k, y = (py - view.y) / view.k;
-    let best = null, nearest = 13 / view.k;
-    tree.nodes.forEach((row, l) => row.forEach((n, i) => {
-      const d = Math.hypot(n.x - x, n.y - y);
-      if (d < nearest) { nearest = d; best = { l, i }; }
-    }));
+    let best = null, nearest = 1;                    // distances are shares of each thing's own reach
+    const near = camera.now.dist, scale = camera.focal / near, consider = (s, reach, what) => {
+      if (s.depth < 40) return;
+      const d = Math.hypot(s.x - px, s.y - py) / reach * (1 + 0.45 * clamp((s.depth - near) / 400, -0.8, 1.5)); // the near side wins
+      if (d < nearest) { nearest = d; best = what; }
+    };
+    tree.nodes.forEach((row, l) => row.forEach((n, i) => consider(camera.project(n), clamp(11 * scale, 7, 18) * finger, { l, i })));
     if (best) return best;
-    nearest = 7 / view.k;
-    for (let s = 0; s < tree.edges.length; s++) {
-      const { p } = tree.edges[s];
-      if (x < Math.min(p[0], p[2], p[4], p[6]) - 8 || x > Math.max(p[0], p[2], p[4], p[6]) + 8 || y > p[1] + 70 || y < p[7] - 70) continue;
-      for (let k = 1; k < 20; k++) {
-        const [a, b] = Tree.point(p, k / 20);
-        const d = Math.hypot(a - x, b - y) * (1.6 - Math.abs(strength[s])); // bright strands win
-        if (d < nearest) { nearest = d; best = { edge: s }; }
-      }
+    tree.leaves.forEach((n, leaf) => consider(camera.project(n), clamp(5 * scale, 5, 16) * finger, { leaf }));
+    if (best) return best;
+    for (let e = 0; e < tree.edges.length; e++) {
+      if (Math.abs(strength[e]) < 0.05) continue;    // too faint to see is too faint to point at
+      const { p } = tree.edges[e];
+      for (let k = 1; k < 20; k++) consider(camera.project(Tree.point(p, k / 20)), 7 * (0.55 + 0.6 * Math.abs(strength[e])), { edge: e });
     }
     return best;
   }
-  const same = (a, b) => a === b || (a && b && a.edge === b.edge && a.l === b.l && a.i === b.i);
+  const same = (a, b) => a === b || (a && b && a.edge === b.edge && a.leaf === b.leaf && a.l === b.l && a.i === b.i);
   function point(target) {
     if (same(target, hover)) { if (hover) placeTip(); return; }
     hover = target; dirty = true;
@@ -452,6 +487,10 @@
       const e = tree.edges[hover.edge], k = e.j * SIZES[e.l] + e.i;
       box.innerHTML = `<span>${neuronName(e.l, e.i)} to ${e.l + 1 === LAST ? 'class ' + CLASSES[e.j] : `${layerName(e.l + 1).toLowerCase()}, neuron ${e.j + 1}`}</span><b>w = ${signed(net.w[e.l][k])}</b>
         <dl class="list">${list([['Signal w · a', signed(net.w[e.l][k] * net.a[e.l][e.i])], ['Gradient', small(net.gw[e.l][k])], ['Last change Δw', small(net.dw[e.l][k])]])}</dl>`;
+    } else if (hover.leaf !== undefined) {
+      const n = hover.leaf, c = data.y[n], p = scores.p[n];
+      box.innerHTML = `<span>Data point ${n + 1}, ${data.train[n] ? 'training' : 'validation'}</span><b>Class ${CLASSES[c]}${scores.wrong[n] ? ', misread' : ''}</b>
+        <dl class="list">${list([[`P(${CLASSES[c]})`, (c ? p : 1 - p).toFixed(4)], ['x<sub>1</sub>, x<sub>2</sub>', `${data.x[n * 2].toFixed(2)}, ${data.x[n * 2 + 1].toFixed(2)}`.replaceAll('-', '−')]])}</dl><span>Click to observe it</span>`;
     } else {
       const f = facts(hover.l, hover.i);
       box.innerHTML = `<div><canvas width="92" height="92"></canvas><p><span>${neuronName(hover.l, hover.i)}</span><b>${signed(f.a)}</b></p></div>
@@ -467,40 +506,58 @@
   }
   function choose(l, i) { chosen = { l, i }; dirty = true; drawField(); }
 
-  { // mouse, touch and wheel on the tree
+  { // mouse, touch, wheel and keys on the tree
     const c = $('tree'), down = new Map();
-    let moved = 0, pinch = 0;
+    let moved = 0, pinch = null;
     const local = e => { const r = c.getBoundingClientRect(); return { x: e.clientX - r.left, y: e.clientY - r.top }; };
+    c.addEventListener('contextmenu', e => e.preventDefault());
     c.addEventListener('pointerdown', e => {
-      down.set(e.pointerId, local(e)); moved = 0; pinch = 0;
+      if (e.pointerType === 'mouse' && e.button === 1) e.preventDefault();
+      down.set(e.pointerId, { ...local(e), pan: e.button === 2 || e.shiftKey }); moved = 0; pinch = null;
       try { c.setPointerCapture(e.pointerId); } catch { /* the pointer has already gone */ }
     });
     c.addEventListener('pointermove', e => {
       const p = local(e), was = down.get(e.pointerId);
       Object.assign(pointer, p);
-      if (!was) { if (e.pointerType === 'mouse') point(find(p.x, p.y)); return; }
-      moved += Math.hypot(p.x - was.x, p.y - was.y); down.set(e.pointerId, p);
+      if (!was) { if (e.pointerType === 'mouse') pending = true; return; }
+      const dx = p.x - was.x, dy = p.y - was.y;
+      moved += Math.hypot(dx, dy); down.set(e.pointerId, { ...p, pan: was.pan });
+      if (moved <= 5) return;
+      point(null); turn(false); c.classList.add('drag');
       if (down.size === 2) {
-        const [a, b] = [...down.values()], d = Math.hypot(a.x - b.x, a.y - b.y);
-        if (pinch) zoomAt(d / pinch, (a.x + b.x) / 2, (a.y + b.y) / 2);
-        pinch = d;
-      } else if (moved > 5 && (e.pointerType === 'mouse' || view.k > view.fit * 1.05)) {
-        view.x += p.x - was.x; view.y += p.y - was.y; point(null); c.classList.add('drag'); dirty = true;
-      }
+        const [a, b] = [...down.values()], n = { d: Math.hypot(a.x - b.x, a.y - b.y), x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 };
+        if (pinch) { camera.dolly(n.d / pinch.d, n.x, n.y); camera.pan(n.x - pinch.x, n.y - pinch.y); zoomed(); }
+        pinch = n;
+      } else if (was.pan) camera.pan(dx, dy);
+      else camera.orbit(-dx * 0.0062, e.pointerType !== 'mouse' && narrow.matches && camera.zoom <= 1.05 ? 0 : dy * 0.0052); // there a vertical swipe scrolls the page
+      dirty = true;
     });
     const up = e => {
-      const p = down.get(e.pointerId); down.delete(e.pointerId); pinch = 0; c.classList.remove('drag');
-      if (!p || e.type === 'pointercancel' || moved > 5) return;
+      const p = down.get(e.pointerId); down.delete(e.pointerId); pinch = null; c.classList.remove('drag');
+      if (!p || e.type === 'pointercancel' || moved > 5 || e.button === 2) return;
       Object.assign(pointer, p);
-      const target = find(p.x, p.y); point(target);
-      if (target && target.edge === undefined) choose(target.l, target.i);
+      const target = find(p.x, p.y, e.pointerType === 'mouse' ? 1 : 1.8); point(target);
+      if (!target) {                                 // bare ground: observe that spot
+        let g = state === 'alive' ? camera.ground(p.x, p.y, Tree.GROUND) : null;
+        for (let k = 0; g && k < 5; k++) g = camera.ground(p.x, p.y, heightAt(g[0], g[2])); // it is hilly
+        if (g && Math.hypot(g[0], g[2]) < Tree.FIELD) { setInput(g[0] / SCALE, -g[2] / SCALE); drawField(); }
+      } else if (target.leaf !== undefined) { setInput(data.x[target.leaf * 2], data.x[target.leaf * 2 + 1]); drawField(); } else if (target.l !== undefined) choose(target.l, target.i);
     };
     c.addEventListener('pointerup', up); c.addEventListener('pointercancel', up);
-    c.addEventListener('pointerleave', e => { if (e.pointerType === 'mouse' && !down.size) point(null); });
+    c.addEventListener('pointerleave', e => { if (e.pointerType === 'mouse' && !down.size) { pending = false; point(null); } });
+    c.addEventListener('dblclick', e => {
+      const p = local(e), target = find(p.x, p.y);
+      if (target && target.l !== undefined) flyTo(tree.nodes[target.l][target.i], 3.2);
+    });
     c.addEventListener('wheel', e => {
-      if (innerWidth <= 860 && !e.ctrlKey) return;    // there the wheel scrolls the page
-      e.preventDefault(); const p = local(e); zoomAt(Math.exp(-e.deltaY * (e.ctrlKey ? 0.01 : 0.0016)), p.x, p.y);
+      if (narrow.matches && !e.ctrlKey) return;      // there the wheel scrolls the page
+      e.preventDefault(); const p = local(e); camera.dolly(Math.exp(-e.deltaY * (e.ctrlKey ? 0.01 : 0.0014)), p.x, p.y); zoomed();
     }, { passive: false });
+    c.addEventListener('keydown', e => {
+      const d = { ArrowLeft: [-0.12, 0], ArrowRight: [0.12, 0], ArrowUp: [0, 0.08], ArrowDown: [0, -0.08] }[e.key];
+      if (d) { turn(false); camera.orbit(...d); } else if (e.key === '+' || e.key === '=') camera.dolly(1.2); else if (e.key === '-') camera.dolly(1 / 1.2); else return;
+      e.preventDefault(); zoomed();
+    });
   }
 
   { // the field: click or arrow keys
@@ -545,7 +602,9 @@
   press('[data-field]', 'field', m => {
     fieldMode = m; const d = m === 'decision'; text('low', d ? 'P(B) = 0' : 'a = −1'); text('high', d ? 'P(B) = 1' : 'a = +1'); drawField();
   });
-  click('zoom-in', () => zoomAt(1.4)); click('zoom-out', () => zoomAt(1 / 1.4)); click('zoom-fit', fitView);
+  click('zoom-in', () => { camera.dolly(1.4); zoomed(); }); click('zoom-out', () => { camera.dolly(1 / 1.4); zoomed(); });
+  for (const place in PLACES) click(`go-${place}`, () => { if (place !== 'fit') turn(false); PLACES[place](); zoomed(); });
+  click('turn', () => turn(!turning));
   click('pause', () => { running = !running; controls(); });
   click('once', () => { running = false; train(); controls(); });
   click('fell', () => { point(null); fell(); $('regrow').focus({ preventScroll: true }); });
@@ -569,8 +628,8 @@
   });
   $('speed').addEventListener('change', e => { speed = Number(e.target.value); controls(); });
   $('rate').addEventListener('change', e => { rate = Number(e.target.value); controls(); });
-  const turn = by => { const n = (offsets[chosen.l] + chosen.i + by + NEURONS) % NEURONS, l = offsets.findLastIndex(o => o <= n); choose(l, n - offsets[l]); };
-  click('previous', () => turn(-1)); click('next', () => turn(1));
+  const step = by => { const n = (offsets[chosen.l] + chosen.i + by + NEURONS) % NEURONS, l = offsets.findLastIndex(o => o <= n); choose(l, n - offsets[l]); };
+  click('previous', () => step(-1)); click('next', () => step(1));
   function expand(on) {
     $('field').classList.toggle('big', on); $('expand').classList.toggle('close', on);
     $('expand').setAttribute('aria-pressed', on); text('expand', on ? 'Close' : 'Expand'); drawField();
@@ -582,11 +641,10 @@
 
   // ---- begin -------------------------------------------------------------------
   text('shape', `${LAST - 1} hidden layers, ${NEURONS} neurons, ${tree.edges.length.toLocaleString('en')} connections`);
-  self.yggdrasil = { get net() { return net; }, get state() { return state; }, get view() { return view; }, tree, renderer, train, sharp: false };
+  self.yggdrasil = { get net() { return net; }, get state() { return state; }, camera, turn, tree, renderer, train, sharp: false };
   const stageSize = new ResizeObserver(() => {
-    const s = $('stage'), fitted = Math.abs(view.k - view.fit) < 1e-9;
-    view.w = s.clientWidth; view.h = s.clientHeight;
-    if (fitted) fitView(); else dirty = true;
+    const s = $('stage');
+    view.w = s.clientWidth; view.h = s.clientHeight; resize();
   });
   stageSize.observe($('stage'));
   const fieldSize = new ResizeObserver(() => { drawField(); dirty = true; });
@@ -597,6 +655,7 @@
     checkpoint = stored; restore(stored); note('Grown back from the weights saved in this browser.');
   } catch { checkpoint = null; plant(1, 0.08); }
   fieldSize.observe($('field'));
+  turn(turning);
   document.fonts?.ready.then(() => { dirty = true; });
   requestAnimationFrame(t => { lastFrame = t; frame(t); });
 }

@@ -4,13 +4,13 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Yggdrasil</title>
-<meta name="claude:search" content="A small neural network drawn as a glowing green world tree while it trains live in the browser on the two-moons dataset. Hover neurons and connections to inspect them, switch between activation, gradient and update views, zoom in, move the observed input, then cut the tree down and grow it back exactly from its saved weights. Neural network visualizer, machine learning explainer, in the spirit of TensorFlow Playground.">
+<meta name="claude:search" content="A small neural network drawn as a glowing world tree in 3D while it trains live in the browser on the two-moons dataset. Orbit around it, look down from above or stand inside the trunk. The ground is the decision function it is learning, in relief; every leaf is a data point. Hover neurons, connections and leaves to inspect them, switch between activation, gradient and update views, then fell the tree and grow it back exactly from its saved weights. 3D neural network visualizer, machine learning explainer, WebGL.">
 <meta name="color-scheme" content="dark">
 <link rel="stylesheet" href="css/style.css">
 </head>
 <body>
 <main id="stage" aria-label="The network, drawn as a tree">
-  <canvas id="tree" aria-hidden="true"></canvas>
+  <canvas id="tree" tabindex="0" role="application" aria-label="The tree in three dimensions. Arrow keys turn it, plus and minus zoom."></canvas>
   <canvas id="labels" aria-hidden="true"></canvas>
 
   <header>
@@ -25,11 +25,14 @@
       <button type="button" data-mode="gradient" aria-pressed="false" title="How strongly the loss pulls on each weight">Gradient</button>
       <button type="button" data-mode="update" aria-pressed="false" title="How far each weight moved in the last update">Update</button>
     </div>
-    <div id="zoom" role="group" aria-label="Zoom">
+    <div id="zoom" role="group" aria-label="Camera">
       <output id="percent">100%</output>
       <button type="button" id="zoom-in" aria-label="Zoom in">+</button>
       <button type="button" id="zoom-out" aria-label="Zoom out">−</button>
-      <button type="button" id="zoom-fit">Fit</button>
+      <button type="button" id="go-fit" title="Show the whole tree">Fit</button>
+      <button type="button" id="go-above" title="Look down on the ground it has learned">Above</button>
+      <button type="button" id="go-inside" title="Stand in the trunk and look up">Inside</button>
+      <button type="button" id="turn" aria-pressed="true" title="Circle the tree slowly">Turn</button>
     </div>
   </div>
 
@@ -116,6 +119,7 @@
   </section>
 </aside>
 <script src="js/net.js"></script>
+<script src="js/camera.js"></script>
 <script src="js/tree.js"></script>
 <script src="js/render.js"></script>
 <script src="js/app.js"></script>
