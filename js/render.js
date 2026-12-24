@@ -76,10 +76,10 @@
     void main(){ o=vec4(colour*(exp(-side*side*4.6)-.01),0); }`;
 
   const NODE_VS = `${WORLD}
-    layout(location=0) in vec3 at; layout(location=1) in vec2 state; out vec2 k; // |activation|, focus
-    void main(){ gl_Position=camera*vec4(at,1); float w=max(gl_Position.w,1.), phase=.12+.5*at.y/590.;
+    layout(location=0) in vec4 at; layout(location=1) in vec2 state; out vec2 k; // position and size; |activation|, focus
+    void main(){ gl_Position=camera*vec4(at.xyz,1); float w=max(gl_Position.w,1.), phase=.12+.5*at.y/590.;
       k=vec2(state.x,state.y*smoothstep(grow,grow-.05,phase)*(1.-smoothstep(0.,.3,fell))*depthLight(w));
-      gl_PointSize=clamp((6.5+7.5*state.x)*focal/w,5.,90.); }`;
+      gl_PointSize=clamp((6.5+7.5*state.x)*at.w*focal/w,5.*min(at.w*1.3,1.),90.); }`;
   const NODE_FS = `${HEAD} in vec2 k; out vec4 o;
     void main(){ float d=length(gl_PointCoord-.5)*2.; float a=smoothstep(.42,.28,d)+.35*exp(-d*d*7.);
       o=vec4(mix(vec3(.45,.62,.36),vec3(1.1,1.3,.85),k.x)*a*k.y*smoothstep(1.,.85,d),0); }`;
@@ -182,10 +182,10 @@
       o=vec4(c+(g-.5)/255.,1); }`;
 
   class Renderer {
-    constructor(canvas, tree, wood, grid) {
+    constructor(canvas, wood, grid) {
       const gl = canvas.getContext('webgl2', { alpha: false, antialias: false, powerPreference: 'high-performance' });
       if (!gl) throw new Error('WebGL 2 is not available');
-      Object.assign(this, { canvas, gl, tree, grid, quality: 1, targets: null });
+      Object.assign(this, { canvas, gl, grid, quality: 1, targets: null });
       this.hdr = !!(gl.getExtension('EXT_color_buffer_float') || gl.getExtension('EXT_color_buffer_half_float'));
       const program = (vs, fs) => {
         const p = gl.createProgram();
@@ -210,11 +210,11 @@
         down: program(QUAD, DOWN_FS), up: program(QUAD, UP_FS), final: program(QUAD, FINAL_FS),
       };
 
-      const buffer = (data, usage = gl.STATIC_DRAW, kind = gl.ARRAY_BUFFER) => {
+      const buffer = this.buffer = (data, usage = gl.STATIC_DRAW, kind = gl.ARRAY_BUFFER) => {
         const b = gl.createBuffer(); gl.bindBuffer(kind, b); gl.bufferData(kind, data, usage); return b;
       };
       // vao(): each entry is [buffer, floats per vertex, then [location, size, offset, per instance]…]
-      const vao = (...sources) => {
+      const vao = this.vao = (...sources) => {
         const v = gl.createVertexArray(); gl.bindVertexArray(v);
         for (const [b, stride, ...fields] of sources) {
           gl.bindBuffer(gl.ARRAY_BUFFER, b);
@@ -228,20 +228,10 @@
       const strip = [];
       for (let i = 0; i <= SEGMENTS; i++) strip.push(i / SEGMENTS, -1, i / SEGMENTS, 1);
       const stripBuffer = buffer(new Float32Array(strip));
-      const ribbons = b => vao([stripBuffer, 2, [0, 2, 0]], [b, Tree.FLOATS, ...[0, 1, 2, 3, 4].map(i => [i + 1, 4, i * 4, true])]);
+      this.ribbons = b => vao([stripBuffer, 2, [0, 2, 0]], [b, Tree.FLOATS, ...[0, 1, 2, 3, 4].map(i => [i + 1, 4, i * 4, true])]);
       this.empty = gl.createVertexArray();
-      this.strandVao = ribbons(buffer(tree.strands));
-      this.feedBuffer = buffer(new Float32Array(0), gl.DYNAMIC_DRAW); this.feedVao = ribbons(this.feedBuffer); this.feedCount = 0;
-
-      const neurons = tree.nodes.flat(), points = tree.leaves.length, rand = Net.rng(8);
-      this.nodeState = new Float32Array(neurons.length * 2).fill(1);
-      this.nodeBuffer = buffer(this.nodeState, gl.DYNAMIC_DRAW);
-      this.nodeVao = vao([buffer(new Float32Array(neurons.flat())), 3, [0, 3, 0]], [this.nodeBuffer, 2, [1, 2, 0]]);
-      this.pointState = new Float32Array(points * 4);
-      this.pointBuffer = buffer(this.pointState, gl.DYNAMIC_DRAW);
-      this.leafVao = vao([buffer(new Float32Array(tree.leaves.flatMap(p => [...p, rand()]))), 4, [0, 4, 0]], [this.pointBuffer, 4, [1, 4, 0]]);
-      this.emberBuffer = buffer(new Float32Array(points * 2), gl.DYNAMIC_DRAW);
-      this.emberVao = vao([this.emberBuffer, 2, [0, 2, 0]], [this.pointBuffer, 4, [1, 4, 0]]);
+      this.feedBuffer = buffer(new Float32Array(0), gl.DYNAMIC_DRAW); this.feedVao = this.ribbons(this.feedBuffer); this.feedCount = 0;
+      const rand = Net.rng(8);
       this.woodVao = vao([buffer(wood.vertex), 7, [0, 3, 0], [1, 4, 3]]);
       buffer(wood.index, gl.STATIC_DRAW, gl.ELEMENT_ARRAY_BUFFER); this.woodCount = wood.index.length;
 
@@ -259,13 +249,33 @@
       this.moteVao = vao([buffer(new Float32Array(motes)), 4, [0, 4, 0]]);
       gl.bindVertexArray(null);
 
+      this.field = new Float32Array(grid * grid);
+      this.fieldTex = this.texture(gl.LINEAR);
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.R16F, grid, grid, 0, gl.RED, gl.FLOAT, this.field);
+    }
+
+    // Takes a new tree in place of the old one. points: how many data points it has.
+    plant(tree, points) {
+      const { gl, buffer, vao } = this, rand = Net.rng(8);
+      if (this.grown) { for (const b of this.grown.buffers) gl.deleteBuffer(b); for (const v of this.grown.vaos) gl.deleteVertexArray(v); gl.deleteTexture(this.valuesTex); }
+      const strands = buffer(tree.strands), leaves = tree.leaves.length;
+      this.tree = tree; this.points = points; this.leaves = leaves; this.embers = 0;
+      const size = tree.nodes.map((row, l) => l === 0 && tree.picture ? Math.min(2.6, 34 / Math.max(tree.picture.w, tree.picture.h)) : Math.max(0.42, Math.min(1, Math.sqrt(48 / row.length))));
+      const at = buffer(new Float32Array(tree.nodes.flatMap((row, l) => row.flatMap(p => [...p, size[l]])))), leafAt = buffer(new Float32Array(tree.leaves.flatMap(p => [...p, rand()])));
+      this.nodeState = new Float32Array(tree.nodes.flat().length * 2).fill(1); this.nodeBuffer = buffer(this.nodeState, gl.DYNAMIC_DRAW);
+      this.pointState = new Float32Array(Math.max(1, points) * 4); this.pointBuffer = buffer(this.pointState, gl.DYNAMIC_DRAW);
+      this.emberBuffer = buffer(new Float32Array(Math.max(1, points) * 2), gl.DYNAMIC_DRAW);
+      this.strandVao = this.ribbons(strands);
+      this.nodeVao = vao([at, 4, [0, 4, 0]], [this.nodeBuffer, 2, [1, 2, 0]]);
+      this.leafVao = vao([leafAt, 4, [0, 4, 0]], [this.pointBuffer, 4, [1, 4, 0]]);
+      this.emberVao = vao([this.emberBuffer, 2, [0, 2, 0]], [this.pointBuffer, 4, [1, 4, 0]]);
+      gl.bindVertexArray(null);
+      this.grown = { buffers: [strands, at, leafAt, this.nodeBuffer, this.pointBuffer, this.emberBuffer], vaos: [this.strandVao, this.nodeVao, this.leafVao, this.emberVao] };
       this.valuesHeight = Math.ceil(tree.slots / VALUES_WIDTH);
       this.values = new Float32Array(VALUES_WIDTH * this.valuesHeight * 4);
       this.valuesTex = this.texture(gl.NEAREST);
       gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA32F, VALUES_WIDTH, this.valuesHeight, 0, gl.RGBA, gl.FLOAT, this.values);
-      this.field = new Float32Array(grid * grid);
-      this.fieldTex = this.texture(gl.LINEAR);
-      gl.texImage2D(gl.TEXTURE_2D, 0, gl.R16F, grid, grid, 0, gl.RED, gl.FLOAT, this.field);
+      this.setFeed(new Float32Array(0));
     }
 
     texture(filter) {
@@ -307,7 +317,7 @@
     }
 
     // Where the data points lie on the ground, and the threads from the observed one.
-    setEmbers(xz) { const { gl } = this; gl.bindBuffer(gl.ARRAY_BUFFER, this.emberBuffer); gl.bufferData(gl.ARRAY_BUFFER, xz, gl.DYNAMIC_DRAW); }
+    setEmbers(xz) { const { gl } = this; this.embers = xz.length / 2; gl.bindBuffer(gl.ARRAY_BUFFER, this.emberBuffer); gl.bufferData(gl.ARRAY_BUFFER, xz, gl.DYNAMIC_DRAW); }
     setFeed(strands) {
       const { gl } = this; this.feedCount = strands.length / Tree.FLOATS;
       gl.bindBuffer(gl.ARRAY_BUFFER, this.feedBuffer); gl.bufferData(gl.ARRAY_BUFFER, strands, gl.DYNAMIC_DRAW);
@@ -352,15 +362,15 @@
 
       // Light only ever adds, so it needs no sorting: it just stays behind the wood.
       gl.disable(gl.CULL_FACE); gl.depthMask(false); gl.enable(gl.BLEND);
-      const points = (name, v, n) => { use(P[name], P[name].at.field ? { field: this.fieldTex } : {}); gl.bindVertexArray(v); gl.drawArrays(gl.POINTS, 0, n); };
+      const points = (name, v, n) => { if (!n) return; use(P[name], P[name].at.field ? { field: this.fieldTex } : {}); gl.bindVertexArray(v); gl.drawArrays(gl.POINTS, 0, n); };
       points('mote', this.moteVao, MOTES);
       use(P.land, { field: this.fieldTex }); gl.bindVertexArray(this.empty); gl.drawArrays(gl.TRIANGLES, 0, 95 * 95 * 6);
-      points('ember', this.emberVao, this.tree.leaves.length);
+      points('ember', this.emberVao, this.embers);
       use(P.strand, { values: this.valuesTex });
       for (const [v, n] of [[this.strandVao, this.tree.count], [this.feedVao, this.feedCount]]) {
         if (n) { gl.bindVertexArray(v); gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, (SEGMENTS + 1) * 2, n); }
       }
-      points('leaf', this.leafVao, this.tree.leaves.length);
+      points('leaf', this.leafVao, this.leaves);
       points('node', this.nodeVao, this.nodeState.length / 2);
       gl.disable(gl.DEPTH_TEST); gl.disable(gl.BLEND);
 

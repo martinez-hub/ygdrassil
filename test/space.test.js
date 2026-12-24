@@ -7,12 +7,27 @@ const Camera = require('../js/camera.js');
 const near = (a, b, e = 1e-3) => a.forEach((v, k) => assert.ok(Math.abs(v - b[k]) < e, `${a} is not ${b}`));
 
 test('every connection, neuron and data point has a place', () => {
-  const tree = Tree.build(SIZES, 11, Array.from(moons(7).y));
+  const tree = Tree.build(SIZES, 11, { labels: Array.from(moons(7).y) });
   assert.equal(tree.edges.length, 1040);
   assert.equal(tree.nodes.flat().length, 88);
   assert.equal(tree.leaves.length, 720);
   assert.ok(tree.strands.every(Number.isFinite) && tree.leaves.flat().every(Number.isFinite));
   for (const { l, i, j, p } of tree.edges) { near(Tree.point(p, 0), tree.nodes[l][i]); near(Tree.point(p, 1), tree.nodes[l + 1][j]); }
+});
+
+test('networks of other shapes get a tree too', () => {
+  const { Learner } = require('../js/net.js');
+  for (const [sizes, options] of [[[1, 30, 1], {}], [[784, 128, 64, 10], { picture: { w: 28, h: 28 } }], [[200, 300, 40], {}], [[3, ...Array(16).fill(20), 64], {}]]) {
+    const { w } = new Learner(1, sizes), tree = Tree.build(sizes, 11, { ...options, w });
+    assert.ok(tree.strands.every(Number.isFinite));
+    assert.ok(tree.edges.length <= Tree.ROOM && tree.count < 9000, `${tree.count} strands`);
+    const total = sizes.slice(1).reduce((s, n, l) => s + n * sizes[l], 0);
+    if (total <= Tree.ROOM) assert.equal(tree.edges.length, total);
+    tree.layers.forEach(([from, to], l) => {               // every neuron keeps its strongest input
+      const seen = new Set(tree.edges.slice(from, to).map(e => e.j));
+      assert.equal(seen.size, sizes[l + 1]);
+    });
+  }
 });
 
 test('the wood is a sound mesh', () => {

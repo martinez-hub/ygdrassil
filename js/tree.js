@@ -8,13 +8,15 @@
   'use strict';
 
   const GROUND = -30, FIELD = 620;                     // level of the ground, half-size of the landscape
-  const TRUNK = [                                      // one row per layer: height, radius, lean
+  const TRUNK = [                                      // the trunk's outline: height, radius, lean
     { y: 44, r: 170, x: 0, z: 0 }, { y: 118, r: 138, x: 8, z: 4 }, { y: 190, r: 113, x: 12, z: 0 },
     { y: 262, r: 97, x: 8, z: -8 }, { y: 336, r: 91, x: 0, z: -8 }, { y: 410, r: 97, x: -6, z: 0 },
     { y: 484, r: 112, x: -4, z: 6 }, { y: 590, r: 84, x: 0, z: 0 },
   ];
   const CORDS = 7;                                     // strands between two layers gather into cords
-  const EDGE_STRANDS = 4, LIMB_STRANDS = 20, ROOTLETS = 8, ROOT_STRANDS = 8, FEED_STRANDS = 7;
+  const LIMB_STRANDS = 20, ROOT_STRANDS = 8, FEED_STRANDS = 7;
+  const ROOM = 4200;                                   // strands for connections; a larger network shows its strongest
+  const PLATE = 0.86;                                  // how much of the landscape a picture covers
   const FLOATS = 20;                                   // per strand; see the attribute list in render.js
 
   const mix = (a, b, t) => a + (b - a) * t, TURN = Math.PI * 2;
@@ -39,25 +41,68 @@
     p[0], p[1], p[2], slot, p[3], p[4], p[5], seed, p[6], p[7], p[8], o.spread, p[9], p[10], p[11], o.width,
     o.phase[0], o.phase[1], o.over || 0, o.taper || 0);
 
+  // The connections worth drawing: all of them if they fit, or else an equal
+  // share for each layer, the largest weights first, and at least one for each neuron.
+  function choose(sizes, w) {
+    const counts = sizes.slice(1).map((n, l) => n * sizes[l]), quota = counts.map(() => 0);
+    let room = ROOM, open = counts.map((_, l) => l);
+    while (open.length && room > 0) {                 // small layers pass on what they do not need
+      const share = Math.max(1, Math.floor(room / open.length)), done = open.filter(l => counts[l] <= share);
+      for (const l of done.length ? done : open) { quota[l] = Math.min(counts[l], share); room -= quota[l]; }
+      if (!done.length) break;
+      open = open.filter(l => !done.includes(l));
+    }
+    return counts.map((n, l) => {
+      if (quota[l] >= n || !w) return Array.from({ length: n }, (_, k) => k);
+      const W = w[l], m = sizes[l], keep = new Set();
+      for (let j = 0; j < sizes[l + 1]; j++) {
+        let best = j * m;
+        for (let k = best; k < (j + 1) * m; k++) if (Math.abs(W[k]) > Math.abs(W[best])) best = k;
+        keep.add(best);
+      }
+      const size = Float64Array.from(W, Math.abs).sort(), least = size[n - quota[l]];
+      for (let k = 0; k < n && keep.size < quota[l]; k++) if (Math.abs(W[k]) >= least) keep.add(k);
+      return [...keep].sort((a, b) => a - b);
+    });
+  }
+
   // labels: the class of every data point, so that each can have its leaf.
-  function build(sizes, seed, labels) {
+  // w: the weights, to choose from when there are too many. picture: { w, h } if
+  // the inputs are pixels, which then lie on the ground as a picture.
+  function build(sizes, seed, { labels = [], w = null, picture = null } = {}) {
     const rand = Net.rng(seed), spread = s => (rand() - 0.5) * 2 * s, last = sizes.length - 1;
     const near = (p, s) => [p[0] + spread(s), p[1] + spread(s), p[2] + spread(s)];
+    const hidden = last - 1, gap = hidden > 1 ? 366 / (hidden - 1) : 72, outputs = sizes[last];
+    const heights = sizes.map((_, l) => l === 0 ? 44 : l === last ? 590 : hidden > 1 ? 118 + gap * (l - 1) : 300);
 
     // Neurons stand around the trunk like staves of a barrel, turned a little per layer.
     const angles = sizes.map((n, l) => Array.from({ length: n }, (_, i) => TURN * (i + 0.5 * rand()) / n + l * 0.6));
     const nodes = sizes.map((n, l) => {
-      if (l === 0) return [[-178, 34, 74], [186, 30, -18]];
-      if (l === last) return [[68, 612, -10], [-72, 584, 14]]; // class A right, class B left
-      return angles[l].map(a => around(a, mix(0.9, 1.1, rand()), TRUNK[l].y + spread(27)));
+      if (l === 0 && picture) return Array.from({ length: n }, (_, i) => {
+        const side = Math.max(picture.w, picture.h), col = i % picture.w, row = Math.floor(i / picture.w);
+        return [(2 * col + 1 - picture.w) / side * FIELD * PLATE, GROUND + 40, (2 * row + 1 - picture.h) / side * FIELD * PLATE];
+      });
+      if (l === 0 && n === 2) return [[-178, 34, 74], [186, 30, -18]];
+      if (l === 0) return angles[0].map((a, i) => {   // a ring, or a whole bed when there are many
+        const r = n === 1 ? 170 : n <= 40 ? mix(178, 205, rand()) : 150 + 260 * Math.sqrt((i + 0.5) / n), way = n <= 40 ? a : i * 2.399963;
+        return [r * Math.sin(way), 32 + spread(5), r * Math.cos(way)];
+      });
+      if (l === last) return Array.from({ length: n }, (_, c) => {
+        const way = TURN * c / n, r = n === 1 ? 0 : Math.min(110, 66 + n);
+        return [r * Math.cos(way), 598 + (c % 2 ? -14 : 14), r * Math.sin(way) + (c % 2 ? 14 : -10)];
+      });
+      return angles[l].map(a => around(a, mix(n > 60 ? 0.72 : 0.9, 1.1, rand()), heights[l] + spread(Math.min(27, gap * 0.37))));
     });
 
     const strands = [], edges = [], phaseOf = l => 0.12 + 0.5 * l / last;
     const strand = (p, slot, o) => pack(strands, p, slot, rand(), o);
+    const chosen = choose(sizes, w), drawn = chosen.reduce((s, c) => s + c.length, 0), copies = Math.min(4, Math.max(1, Math.round(ROOM / drawn)));
+    const layers = [];                                 // where each layer's connections begin and end in edges
     for (let l = 0; l < last; l++) {
       const cords = Array.from({ length: CORDS }, (_, k) => TURN * (k + 0.5 * rand()) / CORDS);
-      for (let j = 0; j < sizes[l + 1]; j++) for (let i = 0; i < sizes[l]; i++) {
-        const a = nodes[l][i], b = nodes[l + 1][j], rise = b[1] - a[1];
+      layers.push([edges.length, edges.length + chosen[l].length]);
+      for (const k of chosen[l]) {
+        const i = k % sizes[l], j = (k - i) / sizes[l], a = nodes[l][i], b = nodes[l + 1][j], rise = b[1] - a[1];
         const from = Math.atan2(a[0], a[2]), by = wrap(Math.atan2(b[0], b[2]) - from);
         const gather = angle => {
           const c = cords.reduce((m, c) => Math.abs(wrap(c - angle)) < Math.abs(wrap(m - angle)) ? c : m);
@@ -71,28 +116,32 @@
         const c2 = around(gather(from + by * 0.67), far, b[1] - rise * handle());
         const p = [...a, ...mix3(a, c1, 0.85), ...mix3(b, c2, 0.85), ...b];
         const slot = edges.length, over = rand() < 0.14 ? mix(0.4, 1.2, rand()) : 0;
-        edges.push({ l, i, j, p });
-        for (let s = 0; s < EDGE_STRANDS; s++) {
+        edges.push({ l, i, j, k, p });
+        for (let s = 0; s < copies; s++) {
           strand(p, slot, { spread: 5.5, width: 1.15, phase: [phaseOf(l), phaseOf(l + 1)], over: s < 2 ? over : 0 });
         }
       }
     }
 
-    // Each output opens into one limb per neuron of the last hidden layer,
-    // filling its own half of the sky.
-    const limbs = [], twigs = [[], []], count = sizes[last - 1];
-    for (let c = 0; c < 2; c++) for (let j = 0; j < count; j++) {
-      const o = nodes[last][c], side = c ? -1 : 1;
-      const u = (j + 0.5) / count, lift = mix(0.02, 1.32, u ** 1.15) + spread(0.07);
-      const swing = ((j * 0.618034 + 0.13) % 1 - 0.5) * mix(2.7, 4.6, u);
-      const aim = [side * Math.cos(lift) * Math.cos(swing), Math.sin(lift), Math.cos(lift) * Math.sin(swing)];
+    // Each output opens into a crown of its own part of the sky, with one limb per
+    // neuron of the last hidden layer, or for the strongest when there are too many.
+    const limbs = [], twigs = Array.from({ length: outputs }, () => []);
+    const count = Math.min(sizes[last - 1], Math.max(2, Math.min(outputs === 1 ? 26 : 13, Math.floor(130 / outputs))));
+    for (let c = 0; c < outputs; c++) {
+      const from = c * sizes[last - 1], size = j => w ? Math.abs(w[last - 1][from + j]) : 0;
+      const those = Array.from({ length: sizes[last - 1] }, (_, j) => j).sort((a, b) => size(b) - size(a)).slice(0, count).sort((a, b) => a - b);
+      those.forEach((j, q) => {
+      const o = nodes[last][c], way = TURN * c / outputs;
+      const u = (q + 0.5) / count, lift = mix(0.02, 1.32, u ** 1.15) + spread(0.07);
+      const swing = way + ((q * 0.618034 + 0.13) % 1 - 0.5) * mix(2.7, 4.6, u) * (outputs === 1 ? 2.2 : 2 / outputs);
+      const aim = [Math.cos(lift) * Math.cos(swing), Math.sin(lift), Math.cos(lift) * Math.sin(swing)];
       const long = mix(430, 235, u) * mix(0.82, 1.1, rand());
       const steep = unit(mix3(aim, [0, 1, 0], 0.72)), flat = unit([aim[0], aim[1] - 0.34 * Math.cos(lift), aim[2]]);
       const at = (d, k) => [o[0] + d[0] * k, o[1] + d[1] * k, o[2] + d[2] * k];
       const tip = at(aim, long); tip[1] += 60 * Math.cos(lift);
       const p = [...o, ...at(steep, long * 0.36), ...near(at(flat, long * 0.7), 26), ...tip];
       const slot = edges.length + limbs.length;
-      limbs.push({ c, j, p });
+      limbs.push({ c, j, k: from + j, p });
       for (let s = 0; s < LIMB_STRANDS; s++) {
         if (s < 8) {                                    // the limb, fraying towards its tip
           const q = [...o, ...near(p.slice(3, 6), 5), ...near(p.slice(6, 9), 18), ...near(tip, 46)];
@@ -107,6 +156,7 @@
           twigs[c].push({ p: q, from: 0.25 }, { p: q, from: 0.25 });
         }
       }
+      });
     }
 
     // One leaf per data point, on the crown of its true class.
@@ -115,13 +165,13 @@
       return near(point(twig.p, mix(twig.from, 1, Math.sqrt(rand()))), 7);
     });
 
-    // Roots, spreading over the ground from the two inputs.
-    const roots = [];
-    for (let i = 0; i < 2; i++) {
-      const o = nodes[0][i], slot = edges.length + limbs.length + i, out = Math.atan2(o[0], o[2]);
+    // Roots, spreading over the ground from the inputs. Pixels lie on it already.
+    const roots = [], inputs = picture || sizes[0] > 40 ? 0 : sizes[0], many = Math.max(2, Math.min(8, Math.round(16 / inputs)));
+    for (let i = 0; i < inputs; i++) {
+      const o = nodes[0][i], slot = edges.length + limbs.length + i, out = Math.atan2(o[0], o[2]), arc = Math.min(1.75, 3.5 / inputs);
       roots.push({ i });
-      for (let r = 0; r < ROOTLETS; r++) {
-        const angle = out + mix(-1.75, 1.75, r / (ROOTLETS - 1)) + spread(0.12), long = mix(95, 235, rand());
+      for (let r = 0; r < many; r++) {
+        const angle = out + mix(-arc, arc, r / (many - 1)) + spread(0.12), long = mix(95, 235, rand());
         const reach = (k, y) => [o[0] + Math.sin(angle) * long * k, y, o[2] + Math.cos(angle) * long * k];
         const bend = near(reach(0.62, GROUND + 26), 24), end = reach(1, GROUND + 4);
         for (let s = 0; s < ROOT_STRANDS; s++) {
@@ -134,15 +184,17 @@
     return {
       nodes, edges, limbs, roots, leaves, slots: edges.length + limbs.length + roots.length,
       strands: new Float32Array(strands), count: strands.length / FLOATS,
-      labels: TRUNK.map((t, l) => ({ text: l === 0 ? 'Input' : l === last ? 'Output' : `Hidden ${l}`, at: [t.x, t.y, t.z], r: l ? t.r : 205 })),
-      crowns: [[330, 905, 0], [-340, 885, 0]],
+      layers, picture, sizes: sizes.slice(),
+      labels: heights.map((y, l) => ({ text: l === 0 ? 'Input' : l === last ? 'Output' : `Hidden ${l}`, at: [trunk(y).x, y, trunk(y).z], r: l ? trunk(y).r : 205 })),
+      crowns: outputs === 2 ? [[330, 905, 0], [-340, 885, 0]] : outputs === 1 ? [[0, 1000, 0]]
+        : nodes[last].map((_, c) => { const way = TURN * c / outputs; return [370 * Math.cos(way), c % 2 ? 800 : 860, 370 * Math.sin(way)]; }),
     };
   }
 
-  // Threads from the observed point on the ground to the two inputs.
-  function feed(tree, spot) {
+  // Threads from the observed point on the ground to the inputs that it sets.
+  function feed(tree, spot, inputs) {
     const rand = Net.rng(3), out = [];
-    tree.roots.forEach(({ i }) => {
+    tree.roots.filter(({ i }) => inputs.includes(i)).forEach(({ i }) => {
       const o = tree.nodes[0][i], slot = tree.edges.length + tree.limbs.length + i;
       for (let s = 0; s < FEED_STRANDS; s++) {
         const lift = 60 + 50 * rand(), a = mix3(spot, o, 0.3), b = mix3(spot, o, 0.72);
@@ -219,5 +271,5 @@
     return { vertex: new Float32Array(vertex), index: new Uint32Array(index) };
   }
 
-  return { build, feed, wood, point, GROUND, FIELD, FLOATS };
+  return { build, choose, feed, wood, point, GROUND, FIELD, PLATE, ROOM, FLOATS };
 });

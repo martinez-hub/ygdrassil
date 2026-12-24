@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Yggdrasil</title>
-<meta name="claude:search" content="A small neural network drawn as a glowing world tree in 3D while it trains live in the browser on the two-moons dataset. Orbit around it, look down from above or stand inside the trunk. The ground is the decision function it is learning, in relief; every leaf is a data point. Hover neurons, connections and leaves to inspect them, switch between activation, gradient and update views, then fell the tree and grow it back exactly from its saved weights. 3D neural network visualizer, machine learning explainer, WebGL.">
+<meta name="claude:search" content="Bring your own neural network and see its weights as a glowing world tree in 3D. Opens safetensors, PyTorch .pt, NumPy .npz and JSON files of fully connected networks (MLP) in the browser, without uploading them. Draw a digit or set the inputs and watch the signal climb to the answer; hover neurons and connections to read their numbers. Or watch a small network of your own shape train live on moons, rings or spirals, fell the tree and grow it back exactly from its checkpoint. 3D neural network weights visualizer, machine learning explainer, WebGL.">
 <meta name="color-scheme" content="dark">
 <link rel="stylesheet" href="css/style.css">
 </head>
@@ -17,13 +17,15 @@
     <h1>Yggdrasil</h1>
     <p id="shape">6 hidden layers, 88 neurons, 1,040 connections</p>
     <p id="observing">Observing x<sub>1</sub>, x<sub>2</sub></p>
+    <button type="button" id="bring" class="main">Bring your own network</button>
   </header>
 
   <div id="views">
     <div class="tabs" role="group" aria-label="What the light shows">
       <button type="button" data-mode="activation" aria-pressed="true" title="Signal through each connection for the observed input: weight times activation">Activation</button>
-      <button type="button" data-mode="gradient" aria-pressed="false" title="How strongly the loss pulls on each weight">Gradient</button>
-      <button type="button" data-mode="update" aria-pressed="false" title="How far each weight moved in the last update">Update</button>
+      <button type="button" data-mode="gradient" aria-pressed="false" data-for="training" title="How strongly the loss pulls on each weight">Gradient</button>
+      <button type="button" data-mode="update" aria-pressed="false" data-for="training" title="How far each weight moved in the last update">Update</button>
+      <button type="button" data-mode="weight" aria-pressed="false" data-for="guest" title="The weights themselves, whatever the input">Weights</button>
     </div>
     <div id="zoom" role="group" aria-label="Camera">
       <output id="percent">100%</output>
@@ -36,7 +38,7 @@
     </div>
   </div>
 
-  <button type="button" class="edge" id="open-controls" aria-expanded="false" aria-controls="controls" aria-label="Controls">›</button>
+  <button type="button" class="edge" id="open-controls" data-for="training" aria-expanded="false" aria-controls="controls" aria-label="Controls">›</button>
   <section id="controls" aria-label="Controls" hidden>
     <h2>Training</h2>
     <label>Updates per second
@@ -46,6 +48,9 @@
     <h2>Seed</h2>
     <label>Noise in the data
       <select id="noise"><option>0.03</option><option selected>0.08</option><option>0.15</option><option>0.25</option></select></label>
+    <label>Data <select id="set"><option value="moons" selected>Moons</option><option value="rings">Rings</option><option value="spirals">Spirals</option></select></label>
+    <label>Hidden layers <input id="hidden" type="text" inputmode="numeric" value="16, 15, 14, 14, 13, 12" aria-describedby="hidden-say"></label>
+    <p id="hidden-say">Neurons in each, up to 10 layers</p>
     <label>Seed number <input id="seed" type="number" min="1" max="999999" step="1" value="1" inputmode="numeric"></label>
     <button type="button" id="plant">Plant this seed</button>
     <h2>checkpoints/</h2>
@@ -67,13 +72,22 @@
   <p id="note" role="status"></p>
 
   <footer>
-    <dl>
+    <dl data-for="guest">
+      <div><dt>Answer</dt><dd id="answer">–</dd><dd id="answer-say"></dd></div>
+      <div><dt>Connections</dt><dd id="count">–</dd><dd id="drawn"></dd></div>
+      <div><dt>Neurons</dt><dd id="count-neurons">–</dd><dd id="count-layers"></dd></div>
+    </dl>
+    <dl data-for="training">
       <div><dt>Update</dt><dd id="step">0</dd><dd id="pace">10 per second</dd></div>
       <div><dt>Loss</dt><dd id="loss">–</dd><dd id="validation"></dd></div>
       <div><dt>Gradient norm</dt><dd id="norm">–</dd><dd id="trend"></dd></div>
       <div><dt>Learning rate</dt><dd id="rate-now">0.003</dd><dd>Adam</dd></div>
     </dl>
-    <div id="run">
+    <div class="run" data-for="guest">
+      <button type="button" id="another">Open another</button>
+      <button type="button" id="back">Back to training</button>
+    </div>
+    <div class="run" id="run" data-for="training">
       <button type="button" id="pause">Pause</button>
       <button type="button" id="once">Step</button>
       <button type="button" id="fell">Fell the tree</button>
@@ -85,7 +99,7 @@
 <button type="button" class="edge" id="open-side" aria-expanded="true" aria-controls="side" aria-label="Details">›</button>
 <aside id="side" aria-label="Details">
   <section>
-    <h2>Decision field</h2>
+    <h2 id="field-title">Decision field</h2>
     <div class="row">
       <div class="tabs" role="group" aria-label="Field">
         <button type="button" data-field="decision" aria-pressed="true">Decision</button>
@@ -95,11 +109,27 @@
     </div>
     <canvas id="field" tabindex="0" role="application" aria-label="Input space. Click, or use the arrow keys, to choose the input that the tree observes."></canvas>
     <div class="scale"><span id="low">P(B) = 0</span><i></i><span id="high">P(B) = 1</span></div>
+    <div id="axes" hidden>
+      <label>Right <select id="axis-x"></select></label>
+      <label>Up <select id="axis-y"></select></label>
+      <label>Shows <select id="shown"></select></label>
+    </div>
+    <div id="draw" hidden><button type="button" id="clear">Clear the picture</button><button type="button" id="erase" aria-pressed="false">Eraser</button></div>
     <dl class="list">
-      <div><dt>Misclassified</dt><dd id="errors">–</dd></div>
-      <div title="Mean slope of the log-odds along the boundary: higher means a more abrupt change of mind"><dt>Boundary sharpness</dt><dd id="sharp">–</dd></div>
+      <div id="errors-row"><dt>Misclassified</dt><dd id="errors">–</dd></div>
+      <div data-for="training" title="Mean slope of the log-odds along the boundary: higher means a more abrupt change of mind"><dt>Boundary sharpness</dt><dd id="sharp">–</dd></div>
     </dl>
-    <p>Circles train, squares validate, rings mark errors. Click to set an input.</p>
+    <p id="field-say"></p>
+  </section>
+  <section data-for="guest" id="outputs-part">
+    <h2>Outputs</h2>
+    <div id="outputs"></div>
+  </section>
+  <section data-for="guest" id="inputs-part">
+    <h2>Observed input</h2>
+    <div class="row" id="points-row"><span id="point-say"></span><div><button type="button" id="point-back" aria-label="Previous data point">‹</button><button type="button" id="point-on" aria-label="Next data point">›</button></div></div>
+    <div id="sliders"></div>
+    <label id="paste-row" hidden>Paste <span id="paste-count"></span> numbers <textarea id="paste" rows="3" spellcheck="false"></textarea></label>
   </section>
   <section>
     <div class="row">
@@ -108,20 +138,82 @@
     </div>
     <p id="value"><strong>–</strong> <span></span></p>
     <p id="formula"></p>
-    <svg id="spark" height="44" aria-hidden="true"></svg>
+    <svg id="spark" height="44" aria-hidden="true" data-for="training"></svg>
     <dl class="list" id="facts"></dl>
     <p id="meaning"></p>
   </section>
-  <section>
+  <section data-for="training">
     <h2>Cross-entropy</h2>
     <p>Log scale</p>
     <svg id="chart" height="150" role="img" aria-label="Training and validation loss by update"></svg>
   </section>
 </aside>
+
+<dialog id="open" aria-labelledby="open-title">
+  <div class="row"><h2 id="open-title">Bring your own network</h2><button type="button" id="open-close">Close</button></div>
+  <p>Open a trained, fully connected network and see it as a tree. The file is read on this page and sent nowhere.</p>
+  <label id="drop"><b>Choose a .safetensors file</b><span>or drop it here. PyTorch .pt, NumPy .npz and .json work too.</span>
+    <input id="weights" type="file" accept=".safetensors,.pt,.pth,.bin,.npz,.json"></label>
+  <p id="open-error" role="alert"></p>
+
+  <div id="found" hidden>
+    <h3 id="file-name"></h3>
+    <p id="shape-say"></p>
+    <ol id="layers"></ol>
+    <p id="before" hidden></p>
+    <label>After each hidden layer <select id="act">
+      <option value="relu">ReLU</option><option value="tanh">Tanh</option><option value="sigmoid">Sigmoid</option><option value="gelu">GELU</option><option value="silu">SiLU (Swish)</option><option value="leaky">Leaky ReLU</option><option value="elu">ELU</option><option value="linear">Nothing</option></select></label>
+    <p id="act-say">A weights file does not say this, so please check it against your code. The wrong choice gives wrong answers.</p>
+    <label>After the last layer <select id="out">
+      <option value="softmax">Softmax: one of several classes</option><option value="sigmoid">Sigmoid: yes or no for each</option><option value="linear">Nothing: plain values</option></select></label>
+    <label>The inputs are <select id="sort"><option value="numbers">Separate numbers</option><option value="picture">Pixels of a picture</option></select></label>
+    <div class="pair" id="pixels"><label>Width <input id="wide" type="number" min="1" step="1"></label><label>Height <input id="high-px" type="number" min="1" step="1"></label></div>
+    <div class="pair"><label>Inputs from <input id="from" type="number" step="any"></label><label>to <input id="to" type="number" step="any"></label></div>
+    <p id="range-say">The lowest and highest values that the network was trained on.</p>
+    <label>Output names, optional <input id="names" type="text" placeholder="cat, dog, owl" spellcheck="false"></label>
+    <label>Data points, optional <input id="points" type="file" accept=".csv,.tsv,.txt"></label>
+    <p>A CSV with one row per point, scaled as the network expects, and the class in one column. Each point becomes a leaf. <span id="points-say"></span></p>
+  </div>
+
+  <div class="row" id="open-end">
+    <button type="button" id="example">Try the digits example</button>
+    <button type="button" id="grow" class="main" hidden>Grow the tree</button>
+  </div>
+
+  <details>
+    <summary>How do I get a file?</summary>
+    <p>First <code>pip install safetensors</code>, then save the weights where your model is. The <code>metadata</code> is optional: it tells the tree which activation you used.</p>
+    <section><div class="row"><h3>PyTorch</h3><button type="button" data-copy>Copy</button></div>
+<pre tabindex="0">from safetensors.torch import save_file
+
+save_file(model.state_dict(), "model.safetensors",
+          metadata={"activation": "relu"})</pre></section>
+    <section><div class="row"><h3>Keras</h3><button type="button" data-copy>Copy</button></div>
+<pre tabindex="0">from safetensors.numpy import save_file
+
+save_file({f"{i}.{'kernel' if w.ndim == 2 else 'bias'}": w
+           for i, layer in enumerate(model.layers)
+           for w in layer.get_weights()},
+          "model.safetensors",
+          metadata={"activation": "relu"})</pre></section>
+    <section><div class="row"><h3>scikit-learn</h3><button type="button" data-copy>Copy</button></div>
+<pre tabindex="0">from safetensors.numpy import save_file
+
+layers = enumerate(zip(clf.coefs_, clf.intercepts_))
+save_file({f"{i}.{k}": a for i, pair in layers
+           for k, a in zip(("kernel", "bias"), pair)},
+          "model.safetensors",
+          metadata={"activation": clf.activation})</pre></section>
+    <p>Convolutions, attention, recurrent layers and normalization between the layers cannot be drawn. If a network has them only at the start, the tree shows the fully connected layers at its end.</p>
+  </details>
+</dialog>
 <script src="js/net.js"></script>
 <script src="js/camera.js"></script>
 <script src="js/tree.js"></script>
 <script src="js/render.js"></script>
+<script src="js/weights.js"></script>
+<script src="js/example.js"></script>
+<script src="js/open.js"></script>
 <script src="js/app.js"></script>
 </body>
 </html>
