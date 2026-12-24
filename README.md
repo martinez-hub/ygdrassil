@@ -4,6 +4,8 @@ A neural network drawn as a world tree in 3D, in your browser. Bring your own
 weights and see what your network does with an input, or watch a small one learn.
 Orbit around it, look down on it, or stand inside the trunk.
 
+**[Open it in your browser](https://martinez-hub.github.io/yggdrasil/)**
+
 ![A network that reads handwritten digits, reading a 4](docs/guest.jpg)
 
 ## Bring your own network
@@ -65,8 +67,9 @@ The page opens with a small network that is learning to tell two moons apart.
 
 ## Run it
 
-Open `index.html`. There is nothing to install or build, and nothing is sent
-anywhere. If your browser is strict about local files, serve the folder:
+Use the [live page](https://martinez-hub.github.io/yggdrasil/), or open `index.html`
+from a copy of this repository. There is nothing to install or build, and nothing is
+sent anywhere. If your browser is strict about local files, serve the folder:
 
 ```
 python3 -m http.server
