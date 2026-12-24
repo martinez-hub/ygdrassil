@@ -452,7 +452,7 @@
       if (a !== null) x[a] = real(a, 2 * (q + 0.5) / side - 1);
       if (b !== null) x[b] = real(b, 1 - 2 * (r + 0.5) / side);
       net.forward(x);
-      m[c] = net.odds(shown);
+      m[c] = clamp(net.odds(shown) || 0, -2000, 2000); // what the ground's texture can hold
       if (field.cells) for (let l = 0, n = 0; l <= last; l++) for (let i = 0; i < sizes[l]; i++, n++) field.cells[n * size + c] = net.a[l][i];
     }
     observe();                                       // leave the network looking at the observed input

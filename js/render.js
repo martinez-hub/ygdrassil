@@ -7,7 +7,15 @@
   const SEGMENTS = 30, VALUES_WIDTH = 64, BLOOM = 5, PUFFS = 40, MOTES = 620;
   const { GROUND, FIELD } = Tree;
   const HEAD = `#version 300 es
-    precision highp float; precision highp sampler2D;`;
+    precision highp float; precision highp sampler2D;
+    // Graphics cards round differently: a cosine or a unit vector may come out a hair
+    // too long, and then a power of a negative number is not a number at all. One such
+    // pixel would grow into a square in the glow. So: only these, never the bare ones.
+    float raise(float x,float y){ return pow(max(x,0.),y); }
+    vec3 dir(vec3 v){ return v/max(length(v),1e-6); }
+    vec2 dir(vec2 v){ return v/max(length(v),1e-6); }
+    float bend(float x){ return tanh(clamp(x,-9.,9.)); }              // tanh of large numbers overflows
+    vec3 sound(vec3 c){ return vec3(c.r<1e3?max(c.r,0.):0.,c.g<1e3?max(c.g,0.):0.,c.b<1e3?max(c.b,0.):0.); }`;
   const QUAD = `${HEAD} out vec2 uv; void main(){ vec2 p=vec2((gl_VertexID<<1)&2,gl_VertexID&2); uv=p; gl_Position=vec4(p*2.-1.,0,1); }`;
   // Shared by everything that stands in the world.
   const WORLD = `${HEAD}
@@ -21,7 +29,7 @@
   const LAND = `
     uniform sampler2D field;            // log-odds of class B over the input space
     float odds(vec2 xz){ return texture(field,xz/FIELD*.5+.5).r; }
-    float land(vec2 xz){ return GROUND+34.*tanh(odds(xz)*.22); }`;
+    float land(vec2 xz){ return GROUND+34.*bend(odds(xz)*.22); }`;
   const NOISE = `
     float h(vec2 p){ p=fract(p*vec2(123.34,456.21)); p+=dot(p,p+45.32); return fract(p.x*p.y); }
     float n(vec2 p){ vec2 i=floor(p),f=fract(p); f=f*f*(3.-2.*f);
@@ -40,14 +48,14 @@
     vec3 curve(float t){
       float s=min(t,1.), u=1.-s;
       vec3 p=u*u*u*a.xyz+3.*u*u*s*b.xyz+3.*u*s*s*c.xyz+s*s*s*d.xyz;
-      if(t>1.){ vec3 e=normalize(d.xyz-c.xyz+vec3(.01)); float k=(t-1.)*140.; p+=e*k+vec3(0,k*k*.0018,0); }
+      if(t>1.){ vec3 e=dir(d.xyz-c.xyz+vec3(.01)); float k=(t-1.)*140.; p+=e*k+vec3(0,k*k*.0018,0); }
       return p;
     }
     void main(){
       int slot=int(a.w); vec4 v=texelFetch(values,ivec2(slot%${VALUES_WIDTH},slot/${VALUES_WIDTH}),0);
       float seed=b.w, taper=path.w, t=strip.x*(1.+path.z), s=min(t,1.), phase=mix(path.x,path.y,s);
-      vec3 p=curve(t), q=curve(t+.015), along=normalize(q-p+1e-4);
-      vec3 n1=normalize(cross(along,vec3(.31,.2,.93))), n2=cross(along,n1);
+      vec3 p=curve(t), q=curve(t+.015), along=dir(q-p+1e-4);
+      vec3 n1=dir(cross(along,vec3(.31,.2,.93))), n2=cross(along,n1);
       float open=taper>.5 ? s : sin(3.14159*s)+max(t-1.,0.), turn=seed*44.+t*2.6;
       vec3 off=(n1*cos(turn)+n2*sin(turn))*c.w*open*(.55+.6*fract(seed*17.)+.25*sin(t*6.+seed*43.+time*.55));
       vec3 blow=wind(p,phase,seed); p+=off+blow; q+=off+blow;
@@ -56,20 +64,21 @@
       vec3 rest=vec3(1.+.5*fract(seed*7.3)*drop,1,1.+.5*fract(seed*5.1)*drop);
       p=mix(p*rest,vec3(p.x*rest.x,GROUND+5.+8.*seed,p.z*rest.z),drop); q=mix(q*rest,vec3(q.x*rest.x,GROUND+5.+8.*seed,q.z*rest.z),drop);
 
-      float m=abs(v.x), bright=taper>.5 ? .02+.34*pow(m,1.2) : .006+.36*pow(m,1.6);
-      float wave=pow(.5+.5*cos(6.28318*(phase*1.25-time*.3)+seed*1.1),4.);
+      float m=abs(v.x), bright=taper>.5 ? .02+.34*raise(m,1.2) : .006+.36*raise(m,1.6);
+      float wave=raise(.5+.5*cos(6.28318*(phase*1.25-time*.3)+seed*1.1),4.);
       bright*=(.55+.95*wave)*v.y*smoothstep(grow,grow-.07,phase)*(1.-smoothstep(.45,1.,gone));
       bright*=1.+2.5*smoothstep(.09,0.,abs(grow-.05-phase))*step(grow,1.05);
-      if(t>1.) bright*=1.5*pow(max(1.-(t-1.)/path.z,0.),1.2);
+      if(t>1.) bright*=1.5*raise(max(1.-(t-1.)/path.z,0.),1.2);
       if(taper>.5) bright*=mix(1.2,0.,smoothstep(.35,1.,s))*mix(.45,1.,smoothstep(0.,.16,s));
       vec3 lit=v.x>0. ? vec3(.62,.93,.03) : vec3(.05,.80,.55);
       colour=mix(vec3(.30,.42,.27),lit,smoothstep(.0,.3,m))*bright;
       colour=mix(colour,vec3(dot(colour,vec3(.4))),gone*.8);
 
       vec4 P=camera*vec4(p,1), Q=camera*vec4(q,1);
-      vec2 way=(Q.xy/max(Q.w,1.)-P.xy/max(P.w,1.))*res, across=normalize(vec2(-way.y,way.x)+1e-5);
+      vec2 way=(Q.xy/max(Q.w,1.)-P.xy/max(P.w,1.))*res, across=dir(vec2(-way.y,way.x)+1e-5);
       float w=d.w*mix(1.,mix(1.5,.4,s),taper)*focal/max(P.w,1.), thin=1.1*max(res.y/900.,1.);
-      colour*=min(w/thin,1.)*depthLight(P.w)*(1.-.62*top);  // seen from above, the tree makes way for the ground w=clamp(w,thin,60.);
+      colour*=min(w/thin,1.)*depthLight(P.w)*(1.-.62*top);  // seen from above, the tree makes way for the ground
+      w=clamp(w,thin,60.);
       P.xy+=across*strip.y*w*1.9*2./res*P.w; side=strip.y; gl_Position=P;
     }`;
   const STRAND_FS = `${HEAD} in float side; in vec3 colour; out vec4 o;
@@ -135,10 +144,10 @@
   const WOOD_FS = `${WORLD} ${NOISE} ${LAND} in vec3 p, face; out vec4 o; uniform float alive;
     void main(){
       if(p.y<land(p.xz)) discard;             // roots go into the ground
-      vec3 N=normalize(face), V=normalize(eye-p); float bark=.55+.9*n1(p);
+      vec3 N=dir(face), V=dir(eye-p); float bark=.55+.9*n1(p);
       vec3 side=mix(vec3(.34,.50,.10),vec3(.04,.46,.34),smoothstep(-170.,170.,p.x));
-      float rim=pow(1.-max(dot(N,V),0.),2.6);
-      vec3 core=vec3(0,p.y,0)-p; float near=dot(core,core); core=normalize(core+vec3(0,1.,0));
+      float rim=raise(1.-max(dot(N,V),0.),2.6);
+      vec3 core=vec3(0,p.y,0)-p; float near=dot(core,core); core=dir(core+vec3(0,1.,0));
       float glow=max(dot(N,core)*.75+.25,0.)/(1.+near/16000.);
       vec3 c=vec3(.006,.009,.006)+side*rim*(.035+.10*alive)*bark+side*glow*.20*alive*bark;
       c*=clamp(1.2-(length(eye-p)-dist)/1300.,.3,1.3);
@@ -151,7 +160,7 @@
       tint=mix(vec3(.105,.165,.055),vec3(.010,.150,.108),smoothstep(-150.,150.,at.x))*look.y*smoothstep(40.,320.,P.w)*mix(.35,1.,smoothstep(300.,1500.,dist)); }`;
   const PUFF_FS = `${HEAD} ${NOISE} in vec2 q; in vec3 tint; in float seed; out vec4 o; uniform float time, alive;
     void main(){ float r=length(q); if(r>1.) discard; vec2 p=q*1.7+seed*31.; float w=fbm(p+time*.018);
-      o=vec4(tint*pow(1.-r*r,1.6)*smoothstep(.28,.82,fbm(p*1.25+w*1.8-time*.01))*mix(.3,1.,alive),1); }`;
+      o=vec4(tint*raise(1.-r*r,1.6)*smoothstep(.28,.82,fbm(p*1.25+w*1.8-time*.01))*mix(.3,1.,alive),1); }`;
   const MOTE_VS = `${WORLD} layout(location=0) in vec4 at; out float k;
     void main(){ bool star=at.w<0.; float s=abs(at.w); vec3 p=at.xyz;
       if(!star){ p.y=GROUND+mod(p.y+time*(5.+9.*s),1000.); p.x+=sin(time*.2+s*60.)*24.; p.z+=cos(time*.17+s*47.)*24.; }
@@ -163,8 +172,8 @@
 
   const COPY_FS = `${HEAD} in vec2 uv; out vec4 o; uniform sampler2D img; void main(){ o=texture(img,uv); }`;
   const DOWN_FS = `${HEAD} in vec2 uv; out vec4 o; uniform sampler2D img; uniform vec2 texel;
-    void main(){ vec3 s=texture(img,uv).rgb*4.;
-      for(int i=0;i<4;i++) s+=texture(img,uv+texel*vec2(i<2?-1:1,(i&1)==0?-1:1)).rgb;
+    void main(){ vec3 s=sound(texture(img,uv).rgb)*4.;
+      for(int i=0;i<4;i++) s+=sound(texture(img,uv+texel*vec2(i<2?-1:1,(i&1)==0?-1:1)).rgb);
       o=vec4(s/8.,1); }`;
   const UP_FS = `${HEAD} in vec2 uv; out vec4 o; uniform sampler2D img; uniform vec2 texel; uniform float gain;
     void main(){ vec3 s=vec3(0);
@@ -174,8 +183,8 @@
     void main(){
       vec3 b=texture(bloom,uv).rgb; float around=dot(b,vec3(.3,.6,.1));
       // Like an eye, less sensitive where the surroundings are bright: colours survive the glare.
-      vec3 c=texture(scene,uv).rgb*1.5/(1.+.19*around)+b*.42/(1.+.34*around);
-      c+=vec3(.75,1.,.55)*pow(max(c.g-1.,0.),1.3)*.35;          // the hottest cores go pale
+      vec3 c=sound(texture(scene,uv).rgb)*1.5/(1.+.19*around)+b*.42/(1.+.34*around);
+      c+=vec3(.75,1.,.55)*raise(max(c.g-1.,0.),1.3)*.35;          // the hottest cores go pale
       vec2 v=uv-.5; c*=1.-.5*dot(v,v);
       c=1.-exp(-c*1.35); c+=vec3(.012,.016,.011);
       float g=fract(sin(dot(gl_FragCoord.xy,vec2(12.9898,78.233)))*43758.5453);
